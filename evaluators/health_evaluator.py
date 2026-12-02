@@ -147,11 +147,13 @@ class DataExtractorHealthEvaluator(Evaluator):
         self.nats_consumer_latency = None
         if meter is not None:
             self.nats_message_size = meter.create_histogram(
-                "petrosa_nats_message_size_bytes", unit="By",
+                "petrosa_nats_message_size_bytes",
+                unit="By",
                 description="NATS completion message size in bytes",
             )
             self.nats_consumer_latency = meter.create_histogram(
-                "petrosa_nats_consumer_latency_seconds", unit="s",
+                "petrosa_nats_consumer_latency_seconds",
+                unit="s",
                 description="NATS completion consumer processing latency",
             )
 
@@ -169,7 +171,9 @@ class DataExtractorHealthEvaluator(Evaluator):
     async def _on_nats_message(self, msg: Any) -> None:
         started = self._time()
         subject = getattr(msg, "subject", "")
-        subject_family = subject.split(".", 2)[1] if subject.startswith("binance.") else "unknown"
+        subject_family = (
+            subject.split(".", 2)[1] if subject.startswith("binance.") else "unknown"
+        )
         labels = {
             "environment": "production",
             "service": SUBSYSTEM,
