@@ -186,25 +186,26 @@ class DataExtractorHealthEvaluator(Evaluator):
         try:
             if self.nats_message_size is not None:
                 self.nats_message_size.record(len(msg.data), labels)
-            try:
-                data = json.loads(msg.data.decode())
-            except (
-                json.JSONDecodeError,
-                AttributeError,
-                UnicodeDecodeError,
-                TypeError,
-            ) as exc:
-                logger.warning(
-                    "data_extractor_health_evaluator_unparseable_message",
-                    extra={"error": str(exc)},
-                )
-                return
+        except (AttributeError, TypeError) as exc:
+            logger.warning(
+                "data_extractor_health_evaluator_metric_failed",
+                extra={"error": str(exc)},
+            )
+        try:
+            data = json.loads(msg.data.decode())
+            if not isinstance(data, dict):
+                raise TypeError("JSON object required")
             event_type = data.get("event_type")
             if event_type in ("extraction_completed", "batch_extraction_completed"):
                 self.record_completion(data)
-        except (AttributeError, TypeError) as exc:
+        except (
+            json.JSONDecodeError,
+            AttributeError,
+            UnicodeDecodeError,
+            TypeError,
+        ) as exc:
             logger.warning(
-                "data_extractor_health_evaluator_invalid_message",
+                "data_extractor_health_evaluator_unparseable_message",
                 extra={"error": str(exc)},
             )
         finally:
