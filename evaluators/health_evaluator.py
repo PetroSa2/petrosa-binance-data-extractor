@@ -188,7 +188,12 @@ class DataExtractorHealthEvaluator(Evaluator):
                 self.nats_message_size.record(len(msg.data), labels)
             try:
                 data = json.loads(msg.data.decode())
-            except (json.JSONDecodeError, AttributeError, UnicodeDecodeError) as exc:
+            except (
+                json.JSONDecodeError,
+                AttributeError,
+                UnicodeDecodeError,
+                TypeError,
+            ) as exc:
                 logger.warning(
                     "data_extractor_health_evaluator_unparseable_message",
                     extra={"error": str(exc)},
@@ -197,9 +202,9 @@ class DataExtractorHealthEvaluator(Evaluator):
             event_type = data.get("event_type")
             if event_type in ("extraction_completed", "batch_extraction_completed"):
                 self.record_completion(data)
-        except (AttributeError, TypeError, ValueError) as exc:
+        except (AttributeError, TypeError) as exc:
             logger.warning(
-                "data_extractor_health_evaluator_unparseable_message",
+                "data_extractor_health_evaluator_invalid_message",
                 extra={"error": str(exc)},
             )
         finally:

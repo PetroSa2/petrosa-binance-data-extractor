@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from petrosa_otel.evaluators import ConsecutiveSamplesHysteresis
 from petrosa_otel.evaluators.publisher import (
     EVALUATOR_SUBJECT_TEMPLATE,
@@ -16,6 +18,10 @@ from petrosa_otel.evaluators.publisher import (
 from evaluators import (
     DataExtractorHealthEvaluator,
     build_data_extractor_health_evaluator,
+)
+from evaluators.health_evaluator import (
+    NATS_LATENCY_BUCKETS,
+    NATS_MESSAGE_SIZE_BUCKETS,
 )
 
 
@@ -36,6 +42,25 @@ class FakeNats:
 
     async def publish(self, subject: str, payload: bytes) -> None:
         self.messages.append((subject, payload))
+
+
+def test_nats_metric_contract_exports_real_metrics(monkeypatch):
+    reader = InMemoryMetricReader()
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.get_meter",
+        lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
+    )
+    ev = DataExtractorHealthEvaluator()
+    assert ev.nats_message_size.name == "petrosa_nats_message_size_bytes"
+    assert ev.nats_consumer_latency.name == "petrosa_nats_consumer_latency_seconds"
+    assert NATS_MESSAGE_SIZE_BUCKETS == (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+    assert NATS_LATENCY_BUCKETS == (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+
+
+def test_invalid_deployment_tier_fails_startup(monkeypatch):
+    monkeypatch.setattr("evaluators.health_evaluator.DEPLOYMENT_TIER", "staging")
+    with pytest.raises(ValueError, match="DEPLOYMENT_TIER"):
+        DataExtractorHealthEvaluator()
 
 
 @pytest.fixture
