@@ -51,10 +51,56 @@ def test_nats_metric_contract_exports_real_metrics(monkeypatch):
         lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
     )
     ev = DataExtractorHealthEvaluator()
-    assert ev.nats_message_size.name == "petrosa_nats_message_size_bytes"
-    assert ev.nats_consumer_latency.name == "petrosa_nats_consumer_latency_seconds"
-    assert NATS_MESSAGE_SIZE_BUCKETS == (256, 1024, 4096, 16384, 65536, 262144, 1048576)
-    assert NATS_LATENCY_BUCKETS == (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+
+    async def exercise():
+        await ev._on_nats_message(
+            type(
+                "Msg",
+                (),
+                {
+                    "subject": "qa.extraction",
+                    "data": b'{"event_type":"extraction_completed","success":true}',
+                },
+            )()
+        )
+        await ev._on_nats_message(
+            type("Msg", (), {"subject": "binance.extraction", "data": b"not-json"})()
+        )
+
+    import asyncio
+
+    asyncio.run(exercise())
+    data = reader.get_metrics_data()
+    points = {
+        m.name: m for s in data.resource_metrics for m in s.scope_metrics[0].metrics
+    }
+    assert set(points) >= {
+        "petrosa_nats_message_size_bytes",
+        "petrosa_nats_consumer_latency_seconds",
+    }
+    for metric in points.values():
+        assert metric.data.data_points
+        assert set(metric.data.data_points[0].attributes) == {
+            "environment",
+            "service",
+            "nats_subject_family",
+        }
+    assert (
+        tuple(
+            points["petrosa_nats_message_size_bytes"]
+            .data.data_points[0]
+            .explicit_bounds
+        )
+        == NATS_MESSAGE_SIZE_BUCKETS
+    )
+    assert (
+        tuple(
+            points["petrosa_nats_consumer_latency_seconds"]
+            .data.data_points[0]
+            .explicit_bounds
+        )
+        == NATS_LATENCY_BUCKETS
+    )
 
 
 def test_invalid_deployment_tier_fails_startup(monkeypatch):

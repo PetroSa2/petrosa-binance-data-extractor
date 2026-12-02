@@ -195,9 +195,6 @@ class DataExtractorHealthEvaluator(Evaluator):
             data = json.loads(msg.data.decode())
             if not isinstance(data, dict):
                 raise TypeError("JSON object required")
-            event_type = data.get("event_type")
-            if event_type in ("extraction_completed", "batch_extraction_completed"):
-                self.record_completion(data)
         except (
             json.JSONDecodeError,
             AttributeError,
@@ -208,11 +205,15 @@ class DataExtractorHealthEvaluator(Evaluator):
                 "data_extractor_health_evaluator_unparseable_message",
                 extra={"error": str(exc)},
             )
+            return
         finally:
             if self.nats_consumer_latency is not None:
                 self.nats_consumer_latency.record(
                     max(0.0, time.perf_counter() - started), labels
                 )
+        event_type = data.get("event_type")
+        if event_type in ("extraction_completed", "batch_extraction_completed"):
+            self.record_completion(data)
 
     # ----- lifecycle (used when the evaluator owns its NATS subscription) -----
 
