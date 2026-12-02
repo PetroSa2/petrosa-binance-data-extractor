@@ -59,8 +59,9 @@ def test_nats_metric_contract_exports_real_metrics(monkeypatch):
 
 def test_invalid_deployment_tier_fails_startup(monkeypatch):
     monkeypatch.setattr("evaluators.health_evaluator.DEPLOYMENT_TIER", "staging")
-    with pytest.raises(ValueError, match="DEPLOYMENT_TIER"):
+    with pytest.raises(ValueError) as err:
         DataExtractorHealthEvaluator()
+    assert "DEPLOYMENT_TIER" in str(err.value)
 
 
 @pytest.fixture
