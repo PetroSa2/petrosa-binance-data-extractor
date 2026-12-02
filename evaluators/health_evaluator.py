@@ -65,6 +65,8 @@ from petrosa_otel.evaluators import (
     NatsVerdictPublisher,
 )
 
+from utils.telemetry import get_meter
+
 if TYPE_CHECKING:
     from petrosa_otel.evaluators.base import HysteresisPolicy
     from petrosa_otel.evaluators.publisher import VerdictPublisher
@@ -90,6 +92,8 @@ DEFAULT_MIN_COMPLETIONS_FOR_RATE_CHECK = 4
 
 # NATS subject the data-extractor already publishes completion events on.
 COMPLETION_SUBJECT_DEFAULT = "binance.extraction.>"
+NATS_MESSAGE_SIZE_BUCKETS = (100, 1_000, 10_000, 100_000, 1_000_000)
+NATS_LATENCY_BUCKETS = (0.001, 0.01, 0.1, 1.0, 10.0, 60.0)
 
 _RATE_LIMIT_NEEDLES = ("429", "rate limit", "rate_limit", "too many requests")
 
@@ -138,6 +142,18 @@ class DataExtractorHealthEvaluator(Evaluator):
         self._last_success_at: datetime | None = None
 
         self._emit_task: asyncio.Task[Any] | None = None
+        meter = get_meter("petrosa.data_extractor.health")
+        self.nats_message_size = None
+        self.nats_consumer_latency = None
+        if meter is not None:
+            self.nats_message_size = meter.create_histogram(
+                "petrosa_nats_message_size_bytes", unit="By",
+                description="NATS completion message size in bytes",
+            )
+            self.nats_consumer_latency = meter.create_histogram(
+                "petrosa_nats_consumer_latency_seconds", unit="s",
+                description="NATS completion consumer processing latency",
+            )
 
     # ----- ingestion -----
 
@@ -151,6 +167,16 @@ class DataExtractorHealthEvaluator(Evaluator):
             self._last_success_at = observed_at
 
     async def _on_nats_message(self, msg: Any) -> None:
+        started = self._time()
+        subject = getattr(msg, "subject", "")
+        subject_family = subject.split(".", 2)[1] if subject.startswith("binance.") else "unknown"
+        labels = {
+            "environment": "production",
+            "service": SUBSYSTEM,
+            "nats_subject_family": subject_family,
+        }
+        if self.nats_message_size is not None:
+            self.nats_message_size.record(len(msg.data), labels)
         try:
             data = json.loads(msg.data.decode())
         except (json.JSONDecodeError, AttributeError, UnicodeDecodeError) as exc:
@@ -159,6 +185,11 @@ class DataExtractorHealthEvaluator(Evaluator):
                 extra={"error": str(exc)},
             )
             return
+        finally:
+            if self.nats_consumer_latency is not None:
+                self.nats_consumer_latency.record(
+                    max(0.0, (self._time() - started).total_seconds()), labels
+                )
         event_type = data.get("event_type")
         if event_type in ("extraction_completed", "batch_extraction_completed"):
             self.record_completion(data)
