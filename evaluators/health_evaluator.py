@@ -65,6 +65,7 @@ from petrosa_otel.evaluators import (
     NatsVerdictPublisher,
 )
 
+from constants import ENVIRONMENT
 from utils.telemetry import get_meter
 
 if TYPE_CHECKING:
@@ -92,8 +93,8 @@ DEFAULT_MIN_COMPLETIONS_FOR_RATE_CHECK = 4
 
 # NATS subject the data-extractor already publishes completion events on.
 COMPLETION_SUBJECT_DEFAULT = "binance.extraction.>"
-NATS_MESSAGE_SIZE_BUCKETS = (100, 1_000, 10_000, 100_000, 1_000_000)
-NATS_LATENCY_BUCKETS = (0.001, 0.01, 0.1, 1.0, 10.0, 60.0)
+NATS_MESSAGE_SIZE_BUCKETS = (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+NATS_LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
 
 _RATE_LIMIT_NEEDLES = ("429", "rate limit", "rate_limit", "too many requests")
 
@@ -150,11 +151,13 @@ class DataExtractorHealthEvaluator(Evaluator):
                 "petrosa_nats_message_size_bytes",
                 unit="By",
                 description="NATS completion message size in bytes",
+                explicit_bucket_boundaries_advisory=NATS_MESSAGE_SIZE_BUCKETS,
             )
             self.nats_consumer_latency = meter.create_histogram(
                 "petrosa_nats_consumer_latency_seconds",
                 unit="s",
                 description="NATS completion consumer processing latency",
+                explicit_bucket_boundaries_advisory=NATS_LATENCY_BUCKETS,
             )
 
     # ----- ingestion -----
@@ -171,12 +174,12 @@ class DataExtractorHealthEvaluator(Evaluator):
     async def _on_nats_message(self, msg: Any) -> None:
         started = self._time()
         subject = getattr(msg, "subject", "")
-        subject_family = (
-            subject.split(".", 2)[1] if subject.startswith("binance.") else "unknown"
-        )
+        subject_family = "qa" if subject.startswith("qa.") else "production"
         labels = {
-            "environment": "production",
-            "service": SUBSYSTEM,
+            "environment": ENVIRONMENT
+            if ENVIRONMENT in ("qa", "production")
+            else "production",
+            "service": "binance-data-extractor",
             "nats_subject_family": subject_family,
         }
         if self.nats_message_size is not None:
