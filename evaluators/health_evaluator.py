@@ -46,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -65,7 +66,7 @@ from petrosa_otel.evaluators import (
     NatsVerdictPublisher,
 )
 
-from constants import ENVIRONMENT
+from constants import DEPLOYMENT_TIER
 from utils.telemetry import get_meter
 
 if TYPE_CHECKING:
@@ -142,6 +143,8 @@ class DataExtractorHealthEvaluator(Evaluator):
         self._completions: deque[tuple[datetime, bool, bool]] = deque()
         self._last_success_at: datetime | None = None
 
+        if DEPLOYMENT_TIER not in ("qa", "production"):
+            raise ValueError("DEPLOYMENT_TIER must be exactly 'qa' or 'production'")
         self._emit_task: asyncio.Task[Any] | None = None
         meter = get_meter("petrosa.data_extractor.health")
         self.nats_message_size = None
@@ -172,34 +175,38 @@ class DataExtractorHealthEvaluator(Evaluator):
             self._last_success_at = observed_at
 
     async def _on_nats_message(self, msg: Any) -> None:
-        started = self._time()
-        subject = getattr(msg, "subject", "")
+        started = time.perf_counter()
+        subject = getattr(msg, "subject", "") or ""
         subject_family = "qa" if subject.startswith("qa.") else "production"
         labels = {
-            "environment": ENVIRONMENT
-            if ENVIRONMENT in ("qa", "production")
-            else "production",
-            "service": "binance-data-extractor",
+            "environment": DEPLOYMENT_TIER,
+            "service": "petrosa-data-extractor-api",
             "nats_subject_family": subject_family,
         }
-        if self.nats_message_size is not None:
-            self.nats_message_size.record(len(msg.data), labels)
         try:
-            data = json.loads(msg.data.decode())
-        except (json.JSONDecodeError, AttributeError, UnicodeDecodeError) as exc:
+            if self.nats_message_size is not None:
+                self.nats_message_size.record(len(msg.data), labels)
+            try:
+                data = json.loads(msg.data.decode())
+            except (json.JSONDecodeError, AttributeError, UnicodeDecodeError) as exc:
+                logger.warning(
+                    "data_extractor_health_evaluator_unparseable_message",
+                    extra={"error": str(exc)},
+                )
+                return
+            event_type = data.get("event_type")
+            if event_type in ("extraction_completed", "batch_extraction_completed"):
+                self.record_completion(data)
+        except (AttributeError, TypeError, ValueError) as exc:
             logger.warning(
                 "data_extractor_health_evaluator_unparseable_message",
                 extra={"error": str(exc)},
             )
-            return
         finally:
             if self.nats_consumer_latency is not None:
                 self.nats_consumer_latency.record(
-                    max(0.0, (self._time() - started).total_seconds()), labels
+                    max(0.0, time.perf_counter() - started), labels
                 )
-        event_type = data.get("event_type")
-        if event_type in ("extraction_completed", "batch_extraction_completed"):
-            self.record_completion(data)
 
     # ----- lifecycle (used when the evaluator owns its NATS subscription) -----
 
