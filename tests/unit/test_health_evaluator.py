@@ -128,6 +128,34 @@ async def test_processing_error_propagates_and_latency_is_recorded(monkeypatch):
     assert metric.data.data_points
 
 
+@pytest.mark.asyncio
+async def test_latency_includes_record_completion_time(monkeypatch):
+    reader = InMemoryMetricReader()
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.get_meter",
+        lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
+    )
+    ticks = iter((10.0, 10.25))
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.time.perf_counter", lambda: next(ticks)
+    )
+    ev = DataExtractorHealthEvaluator()
+    msg = type(
+        "Msg",
+        (),
+        {"subject": "qa.extraction", "data": b'{"event_type":"extraction_completed"}'},
+    )()
+    await ev._on_nats_message(msg)
+    data = reader.get_metrics_data()
+    metric = next(
+        m
+        for s in data.resource_metrics
+        for m in s.scope_metrics[0].metrics
+        if m.name == "petrosa_nats_consumer_latency_seconds"
+    )
+    assert metric.data.data_points[0].sum >= 0.25
+
+
 def test_invalid_deployment_tier_fails_startup(monkeypatch):
     monkeypatch.setattr("evaluators.health_evaluator.DEPLOYMENT_TIER", "staging")
     with pytest.raises(ValueError) as err:
