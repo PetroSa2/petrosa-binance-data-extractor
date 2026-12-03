@@ -135,11 +135,12 @@ async def test_latency_includes_record_completion_time(monkeypatch):
         "evaluators.health_evaluator.get_meter",
         lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
     )
-    ticks = iter((10.0, 10.25))
+    clock = [10.0]
     monkeypatch.setattr(
-        "evaluators.health_evaluator.time.perf_counter", lambda: next(ticks)
+        "evaluators.health_evaluator.time.perf_counter", lambda: clock[0]
     )
     ev = DataExtractorHealthEvaluator()
+    ev.record_completion = lambda _: clock.__setitem__(0, clock[0] + 0.25)
     msg = type(
         "Msg",
         (),
@@ -153,7 +154,7 @@ async def test_latency_includes_record_completion_time(monkeypatch):
         for m in s.scope_metrics[0].metrics
         if m.name == "petrosa_nats_consumer_latency_seconds"
     )
-    assert metric.data.data_points[0].sum >= 0.25
+    assert metric.data.data_points[0].sum == pytest.approx(0.25)
 
 
 def test_invalid_deployment_tier_fails_startup(monkeypatch):
