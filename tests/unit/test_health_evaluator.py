@@ -85,22 +85,47 @@ def test_nats_metric_contract_exports_real_metrics(monkeypatch):
             "service",
             "nats_subject_family",
         }
-    assert (
-        tuple(
-            points["petrosa_nats_message_size_bytes"]
-            .data.data_points[0]
-            .explicit_bounds
-        )
-        == NATS_MESSAGE_SIZE_BUCKETS
+    assert tuple(
+        points["petrosa_nats_message_size_bytes"].data.data_points[0].explicit_bounds
+    ) == (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+    assert tuple(
+        points["petrosa_nats_consumer_latency_seconds"]
+        .data.data_points[0]
+        .explicit_bounds
+    ) == (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+    size_attrs = [
+        p.attributes for p in points["petrosa_nats_message_size_bytes"].data.data_points
+    ]
+    assert {a["nats_subject_family"] for a in size_attrs} == {"qa", "production"}
+    assert {a["environment"] for a in size_attrs} == {"production"}
+    assert {a["service"] for a in size_attrs} == {"petrosa-data-extractor-api"}
+
+
+@pytest.mark.asyncio
+async def test_processing_error_propagates_and_latency_is_recorded(monkeypatch):
+    reader = InMemoryMetricReader()
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.get_meter",
+        lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
     )
-    assert (
-        tuple(
-            points["petrosa_nats_consumer_latency_seconds"]
-            .data.data_points[0]
-            .explicit_bounds
-        )
-        == NATS_LATENCY_BUCKETS
+    ev = DataExtractorHealthEvaluator()
+    ev.record_completion = lambda _: (_ for _ in ()).throw(AttributeError("bug"))
+    msg = type(
+        "Msg",
+        (),
+        {"subject": "qa.extraction", "data": b'{"event_type":"extraction_completed"}'},
+    )()
+    with pytest.raises(AttributeError) as err:
+        await ev._on_nats_message(msg)
+    assert "bug" in str(err.value)
+    data = reader.get_metrics_data()
+    metric = next(
+        m
+        for s in data.resource_metrics
+        for m in s.scope_metrics[0].metrics
+        if m.name == "petrosa_nats_consumer_latency_seconds"
     )
+    assert metric.data.data_points
 
 
 def test_invalid_deployment_tier_fails_startup(monkeypatch):
