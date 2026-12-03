@@ -46,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -64,6 +65,9 @@ from petrosa_otel.evaluators import (
     Evaluator,
     NatsVerdictPublisher,
 )
+
+from constants import DEPLOYMENT_TIER
+from utils.telemetry import get_meter
 
 if TYPE_CHECKING:
     from petrosa_otel.evaluators.base import HysteresisPolicy
@@ -90,6 +94,8 @@ DEFAULT_MIN_COMPLETIONS_FOR_RATE_CHECK = 4
 
 # NATS subject the data-extractor already publishes completion events on.
 COMPLETION_SUBJECT_DEFAULT = "binance.extraction.>"
+NATS_MESSAGE_SIZE_BUCKETS = (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+NATS_LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
 
 _RATE_LIMIT_NEEDLES = ("429", "rate limit", "rate_limit", "too many requests")
 
@@ -137,7 +143,25 @@ class DataExtractorHealthEvaluator(Evaluator):
         self._completions: deque[tuple[datetime, bool, bool]] = deque()
         self._last_success_at: datetime | None = None
 
+        if DEPLOYMENT_TIER not in ("qa", "production"):
+            raise ValueError("DEPLOYMENT_TIER must be exactly 'qa' or 'production'")
         self._emit_task: asyncio.Task[Any] | None = None
+        meter = get_meter("petrosa.data_extractor.health")
+        self.nats_message_size = None
+        self.nats_consumer_latency = None
+        if meter is not None:
+            self.nats_message_size = meter.create_histogram(
+                "petrosa_nats_message_size_bytes",
+                unit="By",
+                description="NATS completion message size in bytes",
+                explicit_bucket_boundaries_advisory=NATS_MESSAGE_SIZE_BUCKETS,
+            )
+            self.nats_consumer_latency = meter.create_histogram(
+                "petrosa_nats_consumer_latency_seconds",
+                unit="s",
+                description="NATS completion consumer processing latency",
+                explicit_bucket_boundaries_advisory=NATS_LATENCY_BUCKETS,
+            )
 
     # ----- ingestion -----
 
@@ -151,17 +175,46 @@ class DataExtractorHealthEvaluator(Evaluator):
             self._last_success_at = observed_at
 
     async def _on_nats_message(self, msg: Any) -> None:
+        started = time.perf_counter()
+        subject = getattr(msg, "subject", "") or ""
+        subject_family = "qa" if subject.startswith("qa.") else "production"
+        labels = {
+            "environment": DEPLOYMENT_TIER,
+            "service": "petrosa-data-extractor-api",
+            "nats_subject_family": subject_family,
+        }
         try:
-            data = json.loads(msg.data.decode())
-        except (json.JSONDecodeError, AttributeError, UnicodeDecodeError) as exc:
+            if self.nats_message_size is not None:
+                self.nats_message_size.record(len(msg.data), labels)
+        except (AttributeError, TypeError) as exc:
             logger.warning(
-                "data_extractor_health_evaluator_unparseable_message",
+                "data_extractor_health_evaluator_metric_failed",
                 extra={"error": str(exc)},
             )
-            return
-        event_type = data.get("event_type")
-        if event_type in ("extraction_completed", "batch_extraction_completed"):
-            self.record_completion(data)
+        try:
+            try:
+                data = json.loads(msg.data.decode())
+                if not isinstance(data, dict):
+                    raise TypeError("JSON object required")
+            except (
+                json.JSONDecodeError,
+                AttributeError,
+                UnicodeDecodeError,
+                TypeError,
+            ) as exc:
+                logger.warning(
+                    "data_extractor_health_evaluator_unparseable_message",
+                    extra={"error": str(exc)},
+                )
+                return
+            event_type = data.get("event_type")
+            if event_type in ("extraction_completed", "batch_extraction_completed"):
+                self.record_completion(data)
+        finally:
+            if self.nats_consumer_latency is not None:
+                self.nats_consumer_latency.record(
+                    max(0.0, time.perf_counter() - started), labels
+                )
 
     # ----- lifecycle (used when the evaluator owns its NATS subscription) -----
 

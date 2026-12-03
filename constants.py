@@ -210,8 +210,8 @@ OTEL_METRICS_EXPORTER = os.getenv("OTEL_METRICS_EXPORTER", "otlp")
 OTEL_TRACES_EXPORTER = os.getenv("OTEL_TRACES_EXPORTER", "otlp")
 OTEL_LOGS_EXPORTER = os.getenv("OTEL_LOGS_EXPORTER", "otlp")
 
-# Environment
-ENVIRONMENT = os.getenv("ENVIRONMENT", "production")
+# Deployment tier used for bounded telemetry labels.
+DEPLOYMENT_TIER = os.getenv("DEPLOYMENT_TIER", "production")
 
 # Graceful shutdown settings
 GRACEFUL_SHUTDOWN_TIMEOUT = int(os.getenv("GRACEFUL_SHUTDOWN_TIMEOUT", "30"))
