@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from petrosa_otel.evaluators import ConsecutiveSamplesHysteresis
 from petrosa_otel.evaluators.publisher import (
     EVALUATOR_SUBJECT_TEMPLATE,
@@ -16,6 +18,10 @@ from petrosa_otel.evaluators.publisher import (
 from evaluators import (
     DataExtractorHealthEvaluator,
     build_data_extractor_health_evaluator,
+)
+from evaluators.health_evaluator import (
+    NATS_LATENCY_BUCKETS,
+    NATS_MESSAGE_SIZE_BUCKETS,
 )
 
 
@@ -36,6 +42,126 @@ class FakeNats:
 
     async def publish(self, subject: str, payload: bytes) -> None:
         self.messages.append((subject, payload))
+
+
+def test_nats_metric_contract_exports_real_metrics(monkeypatch):
+    reader = InMemoryMetricReader()
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.get_meter",
+        lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
+    )
+    ev = DataExtractorHealthEvaluator()
+
+    async def exercise():
+        await ev._on_nats_message(
+            type(
+                "Msg",
+                (),
+                {
+                    "subject": "qa.extraction",
+                    "data": b'{"event_type":"extraction_completed","success":true}',
+                },
+            )()
+        )
+        await ev._on_nats_message(
+            type("Msg", (), {"subject": "binance.extraction", "data": b"not-json"})()
+        )
+
+    import asyncio
+
+    asyncio.run(exercise())
+    data = reader.get_metrics_data()
+    points = {
+        m.name: m for s in data.resource_metrics for m in s.scope_metrics[0].metrics
+    }
+    assert set(points) >= {
+        "petrosa_nats_message_size_bytes",
+        "petrosa_nats_consumer_latency_seconds",
+    }
+    for metric in points.values():
+        assert metric.data.data_points
+        assert set(metric.data.data_points[0].attributes) == {
+            "environment",
+            "service",
+            "nats_subject_family",
+        }
+    assert tuple(
+        points["petrosa_nats_message_size_bytes"].data.data_points[0].explicit_bounds
+    ) == (256, 1024, 4096, 16384, 65536, 262144, 1048576)
+    assert tuple(
+        points["petrosa_nats_consumer_latency_seconds"]
+        .data.data_points[0]
+        .explicit_bounds
+    ) == (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+    size_attrs = [
+        p.attributes for p in points["petrosa_nats_message_size_bytes"].data.data_points
+    ]
+    assert {a["nats_subject_family"] for a in size_attrs} == {"qa", "production"}
+    assert {a["environment"] for a in size_attrs} == {"production"}
+    assert {a["service"] for a in size_attrs} == {"petrosa-data-extractor-api"}
+
+
+@pytest.mark.asyncio
+async def test_processing_error_propagates_and_latency_is_recorded(monkeypatch):
+    reader = InMemoryMetricReader()
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.get_meter",
+        lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
+    )
+    ev = DataExtractorHealthEvaluator()
+    ev.record_completion = lambda _: (_ for _ in ()).throw(AttributeError("bug"))
+    msg = type(
+        "Msg",
+        (),
+        {"subject": "qa.extraction", "data": b'{"event_type":"extraction_completed"}'},
+    )()
+    with pytest.raises(AttributeError) as err:
+        await ev._on_nats_message(msg)
+    assert "bug" in str(err.value)
+    data = reader.get_metrics_data()
+    metric = next(
+        m
+        for s in data.resource_metrics
+        for m in s.scope_metrics[0].metrics
+        if m.name == "petrosa_nats_consumer_latency_seconds"
+    )
+    assert metric.data.data_points
+
+
+@pytest.mark.asyncio
+async def test_latency_includes_record_completion_time(monkeypatch):
+    reader = InMemoryMetricReader()
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.get_meter",
+        lambda _: MeterProvider(metric_readers=[reader]).get_meter("test"),
+    )
+    clock = [10.0]
+    monkeypatch.setattr(
+        "evaluators.health_evaluator.time.perf_counter", lambda: clock[0]
+    )
+    ev = DataExtractorHealthEvaluator()
+    ev.record_completion = lambda _: clock.__setitem__(0, clock[0] + 0.25)
+    msg = type(
+        "Msg",
+        (),
+        {"subject": "qa.extraction", "data": b'{"event_type":"extraction_completed"}'},
+    )()
+    await ev._on_nats_message(msg)
+    data = reader.get_metrics_data()
+    metric = next(
+        m
+        for s in data.resource_metrics
+        for m in s.scope_metrics[0].metrics
+        if m.name == "petrosa_nats_consumer_latency_seconds"
+    )
+    assert metric.data.data_points[0].sum == pytest.approx(0.25)
+
+
+def test_invalid_deployment_tier_fails_startup(monkeypatch):
+    monkeypatch.setattr("evaluators.health_evaluator.DEPLOYMENT_TIER", "staging")
+    with pytest.raises(ValueError) as err:
+        DataExtractorHealthEvaluator()
+    assert "DEPLOYMENT_TIER" in str(err.value)
 
 
 @pytest.fixture

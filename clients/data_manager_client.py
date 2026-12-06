@@ -15,16 +15,20 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+import constants
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
 _OPERATIONAL_DB = "mongodb"
+_missing_token_warning_emitted = False
 
 
 class APIError(Exception):
-    """API error exception."""
+    """API error exception with the HTTP status for compatibility handling."""
 
-    pass
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class ConnectionError(Exception):
@@ -46,6 +50,8 @@ class BaseDataManagerClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()
+        self.session.headers.update(constants.get_data_manager_headers())
+        self._warn_if_token_missing()
 
         # Configure retries
         retry_strategy = Retry(
@@ -66,6 +72,17 @@ class BaseDataManagerClient:
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
 
+    @staticmethod
+    def _warn_if_token_missing() -> None:
+        global _missing_token_warning_emitted
+        if constants.get_data_manager_headers().get("Authorization"):
+            return
+        if not _missing_token_warning_emitted:
+            logger.warning(
+                "DM_SERVICE_TOKEN is unset; data-manager requests use service identity only"
+            )
+            _missing_token_warning_emitted = True
+
     def insert(self, database: str, collection: str, records: list[dict]) -> dict:
         """Insert records via Data Manager API."""
         url = f"{self.base_url}/api/v1/data/insert"
@@ -79,13 +96,13 @@ class BaseDataManagerClient:
         except requests.exceptions.ConnectionError as e:
             raise ConnectionError(f"Connection failed: {e}")
         except requests.exceptions.HTTPError as e:
-            raise APIError(f"API error: {e}")
+            raise APIError(f"API error: {e}", response.status_code) from e
 
     def ingest_klines(self, symbol: str, interval: str, klines: list[dict]) -> dict:
         """Insert klines through data-manager's typed ingest contract."""
         return self._post_json(
             "/api/v1/ingest/klines",
-            {"symbol": symbol, "interval": interval, "klines": klines},
+            {"symbol": symbol, "interval": interval, "data": klines},
         )
 
     def ingest_funding(self, symbol: str, rates: list[dict]) -> dict:
@@ -106,7 +123,11 @@ class BaseDataManagerClient:
         except requests.exceptions.ConnectionError as e:
             raise ConnectionError(f"Connection failed: {e}")
         except requests.exceptions.HTTPError as e:
-            raise APIError(f"API error: {e}")
+            response_text = getattr(response, "text", "")
+            detail = response_text[:500] if isinstance(response_text, str) else ""
+            raise APIError(
+                f"API error: {e}; response={detail}", response.status_code
+            ) from e
 
     def query(self, database: str, collection: str, params: dict) -> dict:
         """Query records via Data Manager API using GET /api/v1/{database}/{collection}.
@@ -225,6 +246,7 @@ class DataManagerClient:
             timeout=self.timeout,
             max_retries=self.max_retries,
         )
+        self._typed_kline_fallback_logged = False
 
         logger.info(f"Initialized Data Manager client: {self.base_url}")
 
@@ -259,7 +281,25 @@ class DataManagerClient:
                 f"Inserting {len(klines_data)} klines for {symbol} ({interval})"
             )
 
-            result = self._client.ingest_klines(symbol, interval, klines_data)
+            try:
+                result = self._client.ingest_klines(symbol, interval, klines_data)
+            except APIError as error:
+                if error.status_code != 422:
+                    raise
+                if not self._typed_kline_fallback_logged:
+                    logger.error(
+                        "Typed kline ingest rejected the batch; retrying through the "
+                        "generic Mongo persistence contract",
+                        symbol=symbol,
+                        interval=interval,
+                        error=str(error),
+                    )
+                    self._typed_kline_fallback_logged = True
+                result = self._client.insert(
+                    database=_OPERATIONAL_DB,
+                    collection=collection_name,
+                    records=klines_data,
+                )
             if isawaitable(result):
                 result = await result
 
