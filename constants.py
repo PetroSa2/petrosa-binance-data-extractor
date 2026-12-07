@@ -59,9 +59,8 @@ NATS_ENABLED = os.getenv("NATS_ENABLED", "false").lower() == "true"
 DATA_MANAGER_URL = os.getenv("DATA_MANAGER_URL", "http://petrosa-data-manager:80")
 DATA_MANAGER_TIMEOUT = int(os.getenv("DATA_MANAGER_TIMEOUT", "30"))
 DATA_MANAGER_MAX_RETRIES = int(os.getenv("DATA_MANAGER_MAX_RETRIES", "3"))
-DATA_MANAGER_SERVICE_NAME = os.getenv(
-    "DM_SERVICE_NAME", "petrosa-binance-data-extractor"
-)
+# Canonical gateway identity (petrosa_k8s validate-service-identities.py).
+DATA_MANAGER_SERVICE_NAME = os.getenv("DM_SERVICE_NAME", "binance-data-extractor")
 DATA_MANAGER_SERVICE_TOKEN = os.getenv("DM_SERVICE_TOKEN", "")
 
 

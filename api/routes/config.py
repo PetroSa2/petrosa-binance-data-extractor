@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException, Path, Query, status
 
+import constants
 from api.models.requests import (
     ConfigValidationRequest,
     CronJobScheduleUpdate,
@@ -553,7 +554,8 @@ async def detect_cross_service_conflicts(
                 try:
                     # Check if data-manager has conflicting symbol configuration
                     response = await client.get(
-                        f"{service_urls['data-manager']}/api/v1/config/application"
+                        f"{service_urls['data-manager']}/api/v1/config/application",
+                        headers=constants.get_data_manager_headers(),
                     )
                     if response.status_code == 200:
                         data = response.json()
