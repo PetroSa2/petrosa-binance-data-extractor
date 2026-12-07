@@ -48,3 +48,48 @@ def test_authorization_only_when_token_set(
     assert "Authorization" not in module.get_data_manager_headers()
     module = reload_constants(DM_SERVICE_TOKEN="t")
     assert module.get_data_manager_headers()["Authorization"] == "Bearer t"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", [None, "secret-t"])
+async def test_conflict_check_sends_identity_to_data_manager(
+    monkeypatch: pytest.MonkeyPatch, token: str | None
+) -> None:
+    from api.routes import config as config_routes
+
+    monkeypatch.delenv("DM_SERVICE_NAME", raising=False)
+    if token:
+        monkeypatch.setenv("DM_SERVICE_TOKEN", token)
+    else:
+        monkeypatch.delenv("DM_SERVICE_TOKEN", raising=False)
+    seen: list[tuple[str, dict]] = []
+
+    class FakeResponse:
+        status_code = 404
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, headers=None, **kwargs):
+            seen.append((url, headers or {}))
+            return FakeResponse()
+
+    monkeypatch.setattr(config_routes.httpx, "AsyncClient", FakeClient)
+    await config_routes.detect_cross_service_conflicts(
+        "symbols", {"symbols": ["BTCUSDT"]}
+    )
+
+    dm_calls = [h for url, h in seen if "/api/v1/config/application" in url]
+    assert len(dm_calls) == 1
+    headers = dm_calls[0]
+    # identity must not leak to other services
+    assert all(not h for url, h in seen if "tradeengine" in url)
+    assert headers["X-Petrosa-Service"] == "binance-data-extractor"
+    assert headers.get("Authorization") == (f"Bearer {token}" if token else None)
