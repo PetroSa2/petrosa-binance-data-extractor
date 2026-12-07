@@ -68,16 +68,18 @@ async def test_conflict_check_sends_identity_to_data_manager(
         status_code = 404
 
     class FakeClient:
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
-        async def __aenter__(self):
+        async def __aenter__(self) -> "FakeClient":
             return self
 
-        async def __aexit__(self, *exc):
+        async def __aexit__(self, *exc: object) -> bool:
             return False
 
-        async def get(self, url, headers=None, **kwargs):
+        async def get(
+            self, url: str, headers: dict[str, str] | None = None, **kwargs: object
+        ) -> FakeResponse:
             seen.append((url, headers or {}))
             return FakeResponse()
 
