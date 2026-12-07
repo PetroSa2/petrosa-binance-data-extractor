@@ -24,6 +24,6 @@ jobs:
       # Standard floor of 40 explicitly instead of a narrower ratchet.
       coverage-threshold: '40'
       # Mypy baseline ratchet (petrosa-shared-workflows#34): fail when the
-      # error count exceeds .github/mypy-baseline.txt (mypy 1.15.0, 1142).
+      # error count exceeds .github/mypy-baseline.txt (mypy 1.15.0, 1144).
       mypy-ratchet: true
     secrets: inherit
