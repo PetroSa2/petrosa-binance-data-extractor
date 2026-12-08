@@ -140,7 +140,7 @@ FROM development AS testing
 
 # Copy test files
 COPY --chown=appuser:appuser tests/ tests/
-COPY --chown=appuser:appuser requirements-dev.txt .
+COPY --chown=appuser:appuser requirements.txt requirements-dev.txt ./
 
 # Install test dependencies
 USER root
