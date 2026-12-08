@@ -148,7 +148,7 @@ def test_every_dockerfile_copy_input_triggers_except_the_testing_stage_tests() -
     non-image paths. This test fails when any other COPY source stops triggering."""
     patterns = _image_filter()
     sources = _copy_sources()
-    assert {"requirements.txt", "requirements-dev.txt", "."} <= set(sources)
+    assert {"pyproject.toml", "uv.lock", "requirements-dev.txt", "."} <= set(sources)
     ignored = [s for s in sources if s != "." and not _is_image(_probe(s), patterns)]
     assert ignored == ["tests/"]
 
@@ -165,5 +165,11 @@ def test_whole_tree_copy_triggers_for_every_top_level_image_entry() -> None:
 
 def test_the_dockerfile_and_dependency_files_are_image_inputs() -> None:
     patterns = _image_filter()
-    for path in ("Dockerfile", "requirements.txt", "requirements-dev.txt"):
+    for path in (
+        "Dockerfile",
+        "pyproject.toml",
+        "uv.lock",
+        "requirements.txt",
+        "requirements-dev.txt",
+    ):
         assert _is_image(path, patterns), path
