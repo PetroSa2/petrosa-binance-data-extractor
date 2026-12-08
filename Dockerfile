@@ -75,8 +75,20 @@ COPY --from=builder /opt/venv /opt/venv
 # Create application directory
 WORKDIR /app
 
-# Copy application code
-COPY --chown=appuser:appuser . .
+# Copy only the runtime code (tests/, scripts/ and dev files stay out of the
+# shipped stage; the testing stage below copies tests/ itself)
+COPY --chown=appuser:appuser constants.py ./
+COPY --chown=appuser:appuser adapters/ adapters/
+COPY --chown=appuser:appuser api/ api/
+COPY --chown=appuser:appuser clients/ clients/
+COPY --chown=appuser:appuser config/ config/
+COPY --chown=appuser:appuser db/ db/
+COPY --chown=appuser:appuser evaluators/ evaluators/
+COPY --chown=appuser:appuser fetchers/ fetchers/
+COPY --chown=appuser:appuser jobs/ jobs/
+COPY --chown=appuser:appuser models/ models/
+COPY --chown=appuser:appuser services/ services/
+COPY --chown=appuser:appuser utils/ utils/
 
 # Create necessary directories
 RUN mkdir -p logs tmp && \
