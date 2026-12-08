@@ -21,14 +21,17 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Create virtual environment
-RUN python -m venv /opt/venv
+# uv installs the locked runtime dependencies (petrosa_k8s#1646)
+COPY --from=ghcr.io/astral-sh/uv:0.11.24 /uv /bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+# --seed keeps pip in the venv for the development and testing stages below
+RUN uv venv --seed /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Copy requirements first for better caching
-COPY requirements.txt .
-RUN pip install --upgrade pip && \
-    pip install -r requirements.txt
+# Install exactly what uv.lock pins, including the OpenTelemetry
+# instrumentations that opentelemetry-bootstrap lists.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
 
 # Production stage
 FROM python:3.11-slim AS production
@@ -72,8 +75,20 @@ COPY --from=builder /opt/venv /opt/venv
 # Create application directory
 WORKDIR /app
 
-# Copy application code
-COPY --chown=appuser:appuser . .
+# Copy only the runtime code (tests/, scripts/ and dev files stay out of the
+# shipped stage; the testing stage below copies tests/ itself)
+COPY --chown=appuser:appuser constants.py ./
+COPY --chown=appuser:appuser adapters/ adapters/
+COPY --chown=appuser:appuser api/ api/
+COPY --chown=appuser:appuser clients/ clients/
+COPY --chown=appuser:appuser config/ config/
+COPY --chown=appuser:appuser db/ db/
+COPY --chown=appuser:appuser evaluators/ evaluators/
+COPY --chown=appuser:appuser fetchers/ fetchers/
+COPY --chown=appuser:appuser jobs/ jobs/
+COPY --chown=appuser:appuser models/ models/
+COPY --chown=appuser:appuser services/ services/
+COPY --chown=appuser:appuser utils/ utils/
 
 # Create necessary directories
 RUN mkdir -p logs tmp && \
