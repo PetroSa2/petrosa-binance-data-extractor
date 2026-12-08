@@ -34,6 +34,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
 # Production stage
+# Shipped: deploy builds target production, see #355.
 FROM python:3.11-slim AS production
 
 # Build arguments
@@ -136,6 +137,8 @@ EXPOSE 8888
 CMD ["python", "-c", "print('Development container ready. Use docker exec to run commands.')"]
 
 # Testing stage
+# Not shipped: deploy builds target production, see #355;
+# keep tests out of the production stage.
 FROM development AS testing
 
 # Copy test files
