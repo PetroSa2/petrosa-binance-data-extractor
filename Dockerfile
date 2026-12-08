@@ -21,14 +21,17 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Create virtual environment
-RUN python -m venv /opt/venv
+# uv installs the locked runtime dependencies (petrosa_k8s#1646)
+COPY --from=ghcr.io/astral-sh/uv:0.11.24 /uv /bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+# --seed keeps pip in the venv for the development and testing stages below
+RUN uv venv --seed /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Copy requirements first for better caching
-COPY requirements.txt .
-RUN pip install --upgrade pip && \
-    pip install -r requirements.txt
+# Install exactly what uv.lock pins, including the OpenTelemetry
+# instrumentations that opentelemetry-bootstrap lists.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
 
 # Production stage
 FROM python:3.11-slim AS production
