@@ -13,7 +13,8 @@ Tests cover:
 
 import asyncio
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -299,6 +300,38 @@ class TestDataManagerAdapterWrite:
 
         assert written == 20
         mock_client.insert_funding_rates.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_write_funding_splits_mixed_symbols(self) -> None:
+        """A mixed-symbol batch is sent once per record symbol, uppercased."""
+        adapter = DataManagerAdapter(base_url="http://localhost:8000")
+        adapter._connected = True
+        mock_client = AsyncMock()
+        mock_client.insert_funding_rates = AsyncMock(return_value={"inserted": 2})
+        adapter._client = mock_client
+
+        syms = ["BTCUSDT", "ethusdt", "BTCUSDT"]
+        data: Any = [Mock(to_dict=lambda s=s: {"symbol": s, "rate": 0.1}) for s in syms]
+
+        written = await adapter.write(data, "funding_rates")
+
+        calls = mock_client.insert_funding_rates.await_args_list
+        sent = {c.kwargs["symbol"]: len(c.kwargs["funding_data"]) for c in calls}
+        assert sent == {"BTCUSDT": 2, "ETHUSDT": 1}
+        assert written == 4
+
+    @pytest.mark.asyncio
+    async def test_write_funding_zero_inserted_fails(self) -> None:
+        """Records sent but 0 inserted must fail the job."""
+        adapter = DataManagerAdapter(base_url="http://localhost:8000")
+        adapter._connected = True
+        mock_client = AsyncMock()
+        mock_client.insert_funding_rates = AsyncMock(return_value={"inserted": 0})
+        adapter._client = mock_client
+        data: Any = [Mock(to_dict=lambda: {"symbol": "BTCUSDT", "rate": 0.1})]
+
+        with pytest.raises(RuntimeError):
+            await adapter.write(data, "funding_rates")
 
     @pytest.mark.asyncio
     async def test_write_empty_data(self):

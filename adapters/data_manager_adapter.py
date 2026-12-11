@@ -191,12 +191,33 @@ class DataManagerAdapter:
                 )
 
             elif collection_name.startswith("funding_"):
-                _obs_symbol = collection_name.replace("funding_", "")
+                # The job writes to the unified "funding_rates" collection, so
+                # the symbol must come from each record, never the collection.
+                by_symbol: dict[str, list[dict[str, Any]]] = {}
+                for rec in data_dicts:
+                    sym = str(rec.get("symbol") or "").upper()
+                    if not sym:
+                        raise ValueError("funding record without a symbol")
+                    by_symbol.setdefault(sym, []).append(rec)
 
-                result = await self._client.insert_funding_rates(
-                    symbol=_obs_symbol,
-                    funding_data=data_dicts,
-                )
+                total = 0
+                for sym, recs in by_symbol.items():
+                    _obs_symbol = sym
+                    res = await self._client.insert_funding_rates(
+                        symbol=sym,
+                        funding_data=recs,
+                    )
+                    total += self._inserted_count(res)
+                if total == 0:
+                    logger.error(
+                        f"Funding write to {collection_name} sent "
+                        f"{len(data_dicts)} records but none were inserted"
+                    )
+                    raise RuntimeError(
+                        f"funding write inserted 0 of {len(data_dicts)} records"
+                    )
+                logger.info(f"Wrote {total} records to {collection_name}")
+                return total
 
             else:
                 # Generic insert for other collection types
@@ -208,7 +229,7 @@ class DataManagerAdapter:
                 if isawaitable(result):
                     result = await result
 
-            written_count = result.get("inserted_count", 0)
+            written_count = self._inserted_count(result)
             logger.info(f"Wrote {written_count} records to {collection_name}")
             return written_count
 
@@ -235,6 +256,12 @@ class DataManagerAdapter:
                     f"Failed to emit abandoned-batch observability: {obs_err}"
                 )
             raise
+
+    @staticmethod
+    def _inserted_count(result: Any) -> int:
+        """Data-manager returns 'inserted'; older shapes used 'inserted_count'."""
+        count: int = result.get("inserted", result.get("inserted_count", 0)) or 0
+        return count
 
     async def query_latest(
         self,
