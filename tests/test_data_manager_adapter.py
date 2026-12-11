@@ -334,6 +334,26 @@ class TestDataManagerAdapterWrite:
             await adapter.write(data, "funding_rates")
 
     @pytest.mark.asyncio
+    async def test_write_funding_one_symbol_zero_fails(self) -> None:
+        """One symbol inserting 0 fails the write even if another succeeds."""
+        adapter = DataManagerAdapter(base_url="http://localhost:8000")
+        adapter._connected = True
+        mock_client = AsyncMock()
+
+        async def insert(symbol: str, funding_data: Any) -> dict[str, int]:
+            return {"inserted": 1 if symbol == "BTCUSDT" else 0}
+
+        mock_client.insert_funding_rates = AsyncMock(side_effect=insert)
+        adapter._client = mock_client
+        data: Any = [
+            Mock(to_dict=lambda s=s: {"symbol": s, "rate": 0.1})
+            for s in ("BTCUSDT", "ETHUSDT")
+        ]
+
+        with pytest.raises(RuntimeError, match="ETHUSDT"):
+            await adapter.write(data, "funding_rates")
+
+    @pytest.mark.asyncio
     async def test_write_empty_data(self):
         """Test writing empty data."""
         adapter = DataManagerAdapter(base_url="http://localhost:8000")

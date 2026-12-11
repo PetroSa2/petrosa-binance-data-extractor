@@ -201,20 +201,24 @@ class DataManagerAdapter:
                     by_symbol.setdefault(sym, []).append(rec)
 
                 total = 0
+                lost: list[str] = []
                 for sym, recs in by_symbol.items():
                     _obs_symbol = sym
                     res = await self._client.insert_funding_rates(
                         symbol=sym,
                         funding_data=recs,
                     )
-                    total += self._inserted_count(res)
-                if total == 0:
-                    logger.error(
-                        f"Funding write to {collection_name} sent "
-                        f"{len(data_dicts)} records but none were inserted"
-                    )
+                    n = self._inserted_count(res)
+                    total += n
+                    if n == 0:
+                        logger.error(
+                            f"Funding write for {sym} sent {len(recs)} records "
+                            f"to {collection_name} but none were inserted"
+                        )
+                        lost.append(sym)
+                if lost:
                     raise RuntimeError(
-                        f"funding write inserted 0 of {len(data_dicts)} records"
+                        f"funding write inserted 0 records for: {', '.join(lost)}"
                     )
                 logger.info(f"Wrote {total} records to {collection_name}")
                 return total
